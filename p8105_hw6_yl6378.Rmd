@@ -185,3 +185,110 @@ weather_boot_long |>
 ```
 
 The bootstrap distribution of R^2 was roughly bell-shaped and tightly centered near 0.94, with a 95% percentile confidence interval of [0.9343, 0.9466]. The coefficient ratio was concentrated near −180 and showed more pronounced left skew, with a long tail toward more negative values. Its 95% percentile confidence interval was [−279.2530, −125.2792].
+
+## Problem3
+I modeled birthweight using head circumference and length at birth as measures of infant size. I also included gestational age, infant sex, and maternal smoking during pregnancy because they may be associated with birthweight.
+
+```{r birthweight-model}
+birthweight_data <- readr::read_csv(
+  "data/birthweight.csv",
+  show_col_types = FALSE
+) |>
+  dplyr::mutate(
+    babysex = factor(babysex, levels = c(1, 2), labels = c("Male", "Female")),
+    frace = factor(frace),
+    mrace = factor(mrace),
+    malform = factor(malform, levels = c(0, 1), labels = c("Absent", "Present"))
+  )
+
+colSums(is.na(birthweight_data))
+
+birthweight_model_data <- birthweight_data |>
+  tidyr::drop_na(bwt, bhead, blength, gaweeks, babysex, smoken)
+
+birthweight_fit <- lm(
+  bwt ~ bhead + blength + gaweeks + babysex + smoken,
+  data = birthweight_model_data
+)
+```
+
+### Residual diagnostics
+
+```{r birthweight-residuals, fig.width=7, fig.height=4}
+birthweight_model_data |>
+  modelr::add_predictions(birthweight_fit) |>
+  modelr::add_residuals(birthweight_fit) |>
+  ggplot2::ggplot(ggplot2::aes(x = pred, y = resid)) +
+  ggplot2::geom_point(alpha = 0.2) +
+  ggplot2::geom_hline(yintercept = 0, linetype = "dashed") +
+  ggplot2::labs(
+    title = "Residuals versus fitted birthweight",
+    x = "Fitted birthweight (g)",
+    y = "Residual (g)"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+No missing values were detected in the cleaned data. Residuals were generally centered near zero where most fitted values were concentrated. At the low end, several large positive residuals and a few negative fitted values indicated that the model substantially under predicted birth weight for some observations.
+
+### Cross-validated prediction error
+
+I compared the three models using 100 random 80/20 training and test splits. For each split, I fit all three models on the same training data and computed their RMSE on the same held-out observations.
+
+```{r birthweight-cross-validation}
+set.seed(123)
+
+birthweight_formulas <- list(
+  "Proposed model" = formula(birthweight_fit),
+  "Length and gestational age" = bwt ~ blength + gaweeks,
+  "Head circumference, length, and sex interactions" =
+    bwt ~ bhead * blength * babysex
+)
+
+birthweight_splits <- modelr::crossv_mc(
+  birthweight_model_data,
+  n = 100,
+  test = 0.20
+)
+
+birthweight_cv <- purrr::imap_dfr(
+  birthweight_formulas,
+  function(model_formula, model_name) {
+    test_rmse <- purrr::map2_dbl(
+      birthweight_splits$train,
+      birthweight_splits$test,
+      function(train_data, test_data) {
+        fit <- lm(model_formula, data = as.data.frame(train_data))
+        modelr::rmse(fit, data = as.data.frame(test_data))
+      }
+    )
+
+    tibble::tibble(model = model_name, rmse = test_rmse)
+  }
+)
+
+birthweight_cv |>
+  dplyr::group_by(model) |>
+  dplyr::summarise(mean_rmse = mean(rmse), .groups = "drop") |>
+  dplyr::arrange(mean_rmse) |>
+  knitr::kable(
+    digits = 1,
+    col.names = c("Model", "Mean test RMSE (g)")
+  )
+```
+
+```{r birthweight-cv-plot, fig.width=8, fig.height=4}
+ggplot2::ggplot(
+  birthweight_cv,
+  ggplot2::aes(x = rmse, y = forcats::fct_reorder(model, rmse))
+) +
+  ggplot2::geom_boxplot() +
+  ggplot2::labs(
+    title = "Cross-validated prediction error for birthweight models",
+    x = "Test RMSE (g)",
+    y = NULL
+  ) +
+  ggplot2::theme_minimal()
+```
+
+Across the 100 random train–test splits, the proposed model had the lowest median test RMSE (about 285 g), followed closely by the interaction model (about 288 g). The model using only birth length and gestational age had a substantially higher median test RMSE (about 329 g). The RMSE distributions of the proposed and interaction models overlapped considerably, suggesting that their predictive performance was similar across splits.
