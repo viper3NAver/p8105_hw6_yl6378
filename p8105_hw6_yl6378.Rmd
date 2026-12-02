@@ -1,0 +1,103 @@
+## problem 1
+```{r}
+homicide_data <- readr::read_csv(
+  "data/homicide-data.csv",
+  na = c("", "NA", "Unknown"),
+  show_col_types = FALSE
+) |>
+  dplyr::mutate(
+    city_state = paste(city, state, sep = ", "),
+    solved = as.integer(disposition == "Closed by arrest"),
+    victim_age = as.numeric(victim_age)
+  ) |>
+  dplyr::filter(
+    !city_state %in% c("Dallas, TX", "Phoenix, AZ", "Kansas City, MO", "Tulsa, AL"),
+    victim_race %in% c("Black", "White")
+  )
+```
+
+```{r}
+baltimore_data <- homicide_data |>
+  dplyr::filter(city_state == "Baltimore, MD") |>
+  dplyr::mutate(
+    victim_sex = factor(victim_sex, levels = c("Female", "Male"))
+  )
+
+baltimore_fit <- glm(
+  solved ~ victim_age + victim_sex + victim_race,
+  data = baltimore_data,
+  family = binomial()
+)
+
+baltimore_or <- broom::tidy(
+  baltimore_fit,
+  conf.int = TRUE,
+  exponentiate = TRUE
+) |>
+  dplyr::filter(term == "victim_sexMale") |>
+  dplyr::select(
+    odds_ratio = estimate,
+    lower_ci = conf.low,
+    upper_ci = conf.high
+  )
+
+knitr::kable(baltimore_or, digits = 3)
+```
+
+In Baltimore, after adjusting for victim age and race, the odds of case resolution were 57.4% lower for homicides with male victims than for homicides with female victims (adjusted OR = 0.426, 95% CI: 0.324–0.558).
+
+```{r}
+city_or <- homicide_data |>
+  dplyr::mutate(
+    victim_sex = factor(victim_sex, levels = c("Female", "Male"))
+  ) |>
+  tidyr::nest(.by = city_state) |>
+  dplyr::mutate(
+    fit = purrr::map(
+      data,
+      \(city_data) glm(
+        solved ~ victim_age + victim_sex + victim_race,
+        data = city_data,
+        family = binomial()
+      )
+    ),
+    results = purrr::map(
+      fit,
+      \(model) broom::tidy(model, conf.int = TRUE, exponentiate = TRUE)
+    )
+  ) |>
+  dplyr::select(city_state, results) |>
+  tidyr::unnest(results) |>
+  dplyr::filter(term == "victim_sexMale") |>
+  dplyr::select(
+    city_state,
+    odds_ratio = estimate,
+    lower_ci = conf.low,
+    upper_ci = conf.high
+  )
+```
+
+```{r city-or-plot, fig.width=8, fig.height=11}
+city_or |>
+  ggplot2::ggplot(
+    ggplot2::aes(
+      x = odds_ratio,
+      y = forcats::fct_reorder(city_state, odds_ratio)
+    )
+  ) +
+  ggplot2::geom_vline(xintercept = 1, linetype = "dashed") +
+  ggplot2::geom_errorbar(
+    ggplot2::aes(xmin = lower_ci, xmax = upper_ci),
+    orientation = "y",
+    width = 0.2
+  ) +
+  ggplot2::geom_point() +
+  ggplot2::labs(
+    title = "Adjusted odds of homicide case resolution by city",
+    x = "Adjusted odds ratio (male vs. female victims)",
+    y = NULL
+  ) +
+  ggplot2::theme_minimal()
+```
+
+After adjusting for victim age and race, most cities had estimated odds ratios below 1, suggesting lower odds of case resolution for homicides with male victims than for those with female victims. The 95% confidence intervals for New York and Baltimore were entirely below 1. Albuquerque had the highest estimated odds ratio, but its wide confidence interval included 1.
